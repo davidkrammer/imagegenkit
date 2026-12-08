@@ -158,6 +158,7 @@ def provider_rows(cfg):
                      "key_url": spec.get("key_url") or c.get("key_url"), "tagline": c.get("tagline"),
                      "price_hint": c.get("price_hint"), "steps": c.get("steps") or [], "models": c.get("models") or [],
                      "transparent": spec["type"] in igk.CAN_TRANSPARENT, "tested": c.get("tested"),
+                     "svg": spec["type"] in igk.CAN_SVG, "layers": spec["type"] in igk.CAN_LAYERS,
                      "edits": spec.get("edits", True) is not False, "env": spec.get("env"),
                      "defaults": (cfg.get("provider_defaults") or {}).get(name) or {}})
     # catalog providers not added yet (OpenAI-compatible ones are added through the catalog list automatically)

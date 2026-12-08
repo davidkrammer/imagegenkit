@@ -244,9 +244,15 @@ public sealed partial class SettingsPage : Page, IRefreshable
         var tasks = s.State.Obj("tasks");
         var info = s.State.Obj("task_info");
         var enabled = s.Enabled.Select(n => s.Providers.First(p => p.Name == n)).ToList();
-        foreach (var (task, glyph) in new[] { ("draft", ""), ("final", ""), ("edit", ""), ("transparent", "") })
+        foreach (var (task, glyph) in new[] { ("draft", ""), ("final", ""), ("edit", ""), ("transparent", ""), ("svg", "\uE8B9"), ("layered", "\uE81E") })
         {
-            var options = task == "transparent" ? enabled.Where(p => p.Transparent).ToList() : enabled;
+            var options = task switch
+            {
+                "transparent" => enabled.Where(p => p.Transparent).ToList(),
+                "svg" => enabled.Where(p => p.Svg).ToList(),
+                "layered" => enabled.Where(p => p.Layers).ToList(),
+                _ => enabled,
+            };
             var box = new ComboBox { MinWidth = 220 };
             foreach (var p in options) box.Items.Add(new ComboBoxItem { Content = p.Label, Tag = p.Name });
             var current = tasks.Obj(task).Str("provider");
@@ -257,7 +263,7 @@ public sealed partial class SettingsPage : Page, IRefreshable
                 if (box.SelectedItem is ComboBoxItem { Tag: string name } && name != current)
                     await Run(() => SetConfig(new() { [$"tasks.{task}.provider"] = name }));
             };
-            Body.Children.Add(Card(GenerateSpec.Cap(task), Cap(info.Str(task)), Glyph(glyph), box));
+            Body.Children.Add(Card(task == "svg" ? "SVG" : GenerateSpec.Cap(task), Cap(info.Str(task)), Glyph(glyph), box));
         }
     }
 

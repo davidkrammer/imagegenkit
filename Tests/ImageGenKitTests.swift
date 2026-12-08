@@ -307,3 +307,45 @@ struct LocalModelTests {
     }
 }
 
+
+@MainActor
+struct LayeredOutputTests {
+    let config = ConfigStore(url: URL(fileURLWithPath: "/nonexistent/config.json"))
+
+    @Test func svgRunCostsOneImageAtItsSize() throws {
+        let line = #"{"ts": "2026-12-08T12:00:00", "provider": "gemini", "type": "gemini", "model": "gemini-nano-banana-3", "task": "svg", "prompt": "fox logo", "params": {"image_size": "2K", "output": "svg"}, "refs": [], "outputs": ["/a.svg", "/a-preview.png"], "billed_images": 1, "output": "svg", "cwd": "/tmp"}"#
+        let e = try #require(LogParser().parse(line: Substring(line), id: 0))
+        #expect(e.kindLabel == "SVG")
+        #expect(e.billedImages == 1)
+        #expect(abs((config.cost(e) ?? 0) - 0.0504) < 1e-9)
+    }
+
+    @Test func layersCostOneImageEach() throws {
+        let line = #"{"ts": "2026-12-08T12:00:00", "provider": "gemini", "type": "gemini", "model": "gemini-nano-banana-3", "task": "layered", "prompt": "split", "params": {"image_size": "1K"}, "refs": [], "outputs": ["/l-1.png", "/l-2.png", "/l-3.png"], "billed_images": 3, "output": "layers", "cwd": "/tmp"}"#
+        let e = try #require(LogParser().parse(line: Substring(line), id: 0))
+        #expect(e.kindLabel == "Layers")
+        #expect(abs((config.cost(e) ?? 0) - 3 * 0.0336) < 1e-9)
+    }
+
+    @Test func onlyGeminiDoesSVGAndLayers() {
+        let gemini = ProviderInfo.builtins.first { $0.id == "gemini" }!
+        let openai = ProviderInfo.builtins.first { $0.id == "openai" }!
+        #expect(ImageTask.svg.allows(gemini) && !ImageTask.svg.allows(openai))
+        #expect(ImageTask.layered.allows(gemini) && !ImageTask.layered.allows(openai))
+        #expect(ImageTask.transparent.allows(gemini) && ImageTask.transparent.allows(openai))
+        #expect(config.taskValue(.svg, "provider") == "gemini")
+        let args = GenerateOptions(output: "svg").arguments(for: gemini, references: [], mask: nil)
+        #expect(args.contains("--svg"))
+        #expect(!GenerateOptions(output: "svg").arguments(for: openai, references: [], mask: nil).contains("--svg"))
+    }
+
+    @Test func rendersSVG() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "igk-test-\(UUID().uuidString).svg")
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#
+            .write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try #require(Thumbnails.downsample(url, maxPixel: 200))
+        #expect(image.width == 200 && image.height == 100)
+        #expect(Thumbnails.pixelSize(url) == CGSize(width: 40, height: 20))
+    }
+}

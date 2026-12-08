@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 GITHUB_REPO = "davidkrammer/imagegenkit"  # updates come from this repo (the env overrides below are for tests)
 HOMEPAGE = f"https://github.com/{GITHUB_REPO}"
 IS_WINDOWS = sys.platform == "win32"
@@ -71,6 +71,8 @@ TASKS = {
     "final": "final designs and final-level mockups",
     "edit": "edit or refine existing images (needs -i)",
     "transparent": "transparent PNGs: logos, stickers, cut-outs",
+    "svg": "layered SVG with editable text, plus a PNG preview: logos, print and laser designs",
+    "layered": "split an image into transparent PNG layers (background, objects, text; -i or a prompt)",
 }
 
 # Built-in defaults. Override with `imagegenkit config set <key> <value>` or in the ImageGenKit app.
@@ -78,7 +80,7 @@ DEFAULTS = {
     "openai_model": "gpt-image-2.5-flare",        # fast everyday generation
     "openai_edit_model": "gpt-image-2.5-sunburst",  # used when reference images are given
     "xai_model": "grok-imagine-image",
-    "gemini_model": "gemini-nano-banana-2.1",
+    "gemini_model": "gemini-nano-banana-3",
     "resolution": "2K",
     "quality": "medium",
     "output_dir": "~/Pictures/ImageGenKit",
@@ -88,6 +90,8 @@ DEFAULTS = {
         "final": {"provider": "openai"},
         "edit": {"provider": "openai"},
         "transparent": {"provider": "openai"},
+        "svg": {"provider": "gemini"},
+        "layered": {"provider": "gemini"},
     },
     "providers": {},  # your own OpenAI-compatible endpoints: {"name": {"base_url": ..., "model": ...}}
     "provider_defaults": {},  # per provider: {"openai": {"quality": "medium", "resolution": "2K", "model": ...}}
@@ -97,7 +101,10 @@ DEFAULTS = {
 # Price estimates in USD (same defaults as the app; config "prices" and the cached catalog override them).
 DEFAULT_PRICES = {
     "openai": {"text_in": 5, "image_in": 8, "image_out": 30},
-    "xai": {"per_image": 0.02}, "gemini": {"per_image": 0.0336}, "openrouter": {"per_image": 0.009},
+    "xai": {"per_image": 0.02}, "openrouter": {"per_image": 0.009},
+    # Nano Banana 3, Standard tier, checked 2026-12-08 on aistudio.google.com/docs/models/gemini-nano-banana-3
+    "gemini": {"per_image": 0.0336, "per_image_1K": 0.0336, "per_image_2K": 0.0504, "per_image_4K": 0.113,
+               "per_image_8K": 0.3402},
     "recraft": {"per_image": 0.035}, "together": {"per_image": 0.0154}, "fal": {"per_image": 0.003},
 }
 
@@ -112,7 +119,10 @@ BUILTIN_PROVIDERS = {
                "env": "GEMINI_API_KEY", "key_url": "https://aistudio.google.com/apikey"},
     "local": {"type": "local", "label": f"On {DEVICE}"},
 }
-CAN_TRANSPARENT = {"openai"}  # provider types that return real alpha
+CAN_TRANSPARENT = {"openai", "gemini"}  # provider types that return real alpha (Gemini: Nano Banana 3)
+CAN_SVG = {"gemini"}  # layered SVG (Nano Banana 3)
+CAN_LAYERS = {"gemini"}  # an image split into transparent layers (Nano Banana 3)
+GEMINI_LAYER_MODELS = ("gemini-nano-banana-3",)  # models that can make SVG and layers; others are switched to the first
 CUSTOM_TYPES = ("openai-compatible", "openrouter", "together", "fal")  # adapters for providers in config/catalog
 SUBSCRIPTION_TYPES = {"grok-build", "codex-cli"}  # log in instead of an API key
 FREE_TYPES = SUBSCRIPTION_TYPES | {"local"}  # no per-image cost: never counted against limits
@@ -122,9 +132,10 @@ RESERVED = set(TASKS) | {"usage", "update", "check", "models", "set-key", "delet
 
 MIME_BY_EXT = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-    ".gif": "image/gif", ".heic": "image/heic", ".heif": "image/heif",
+    ".gif": "image/gif", ".heic": "image/heic", ".heif": "image/heif", ".svg": "image/svg+xml",
 }
-EXT_BY_MIME = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+EXT_BY_MIME = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+               "image/svg+xml": ".svg"}
 GROK_HOME = Path(os.environ.get("GROK_HOME", Path.home() / ".grok"))
 GROK_WORKDIR = CONFIG_DIR / "grok-work"  # keeps these runs out of project session lists
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
@@ -136,6 +147,7 @@ GROK_SYSTEM = ('You are an image generation runner. Do exactly what the user ask
 XAI_ASPECTS = ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "1:2", "2:1", "9:19.5", "19.5:9", "9:20",
                "20:9", "21:9", "5:2"]
 GEMINI_API_REVISION = "2026-05-20"
+GEMINI_ASPECTS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"]
 
 
 class ApiError(Exception):
@@ -573,6 +585,9 @@ def sniff(data, fallback="image/png"):
         return "image/webp"
     if data[:6] in (b"GIF87a", b"GIF89a"):
         return "image/gif"
+    head = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in data[:4096].lower()):
+        return "image/svg+xml"
     return fallback
 
 
@@ -637,8 +652,8 @@ def unique(path, overwrite):
         i += 1
 
 
-def save_images(images, out, prompt, overwrite, cfg):
-    """images: list of (bytes, mime). Returns saved paths."""
+def save_images(images, out, prompt, overwrite, cfg, labels=None):
+    """images: list of (bytes, mime). labels: a name ending per image (e.g. "-preview", "-layer-2"). Returns saved paths."""
     now = dt.datetime.now()
     if out:
         target = Path(out).expanduser()
@@ -653,14 +668,18 @@ def save_images(images, out, prompt, overwrite, cfg):
     for i, (data, mime) in enumerate(images):
         mime = sniff(data, mime or "image/png")
         want = MIME_BY_EXT.get(user_ext or "")
-        if want in ("image/png", "image/jpeg") and mime != want:  # -o x.png / x.jpg: save what was asked for
+        if want in ("image/png", "image/jpeg") and mime != want and mime != "image/svg+xml" and not labels:
+            # -o x.png / x.jpg: save what was asked for
             data, mime = convert_image(data, mime, want)
         ext = EXT_BY_MIME.get(mime, ".png")
         if user_ext and MIME_BY_EXT.get(user_ext) == mime:
             ext = user_ext  # keep .jpeg vs .jpg as requested
-        elif user_ext and user_ext != ext:
+        elif user_ext and user_ext != ext and not labels:
             log(f"  note: provider returned {mime}; saving with {ext} instead of {user_ext}")
-        name = stem if len(images) == 1 else stem.with_name(f"{stem.name}-{i + 1}")
+        if labels:
+            name = stem.with_name(stem.name + labels[i])
+        else:
+            name = stem if len(images) == 1 else stem.with_name(f"{stem.name}-{i + 1}")
         path = unique(name.with_name(name.name + ext), overwrite)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -851,6 +870,9 @@ def archive_thumbs(ts, paths):
     """512 px previews in ~/.config/imagegenkit/thumbs/<YYYY-MM>/. Never fails the run."""
     thumbs = []
     for p in paths:
+        if Path(p).suffix.lower() == ".svg":  # the PNG preview saved next to it has the thumbnail
+            thumbs.append(None)
+            continue
         try:
             alpha = bool((image_info(p) or (0, 0, False))[2])
             out = THUMB_DIR / ts[:7] / (thumb_key(ts, p) + (".png" if alpha else ".jpg"))
@@ -880,11 +902,28 @@ def caller_info():
     return info
 
 
+def output_labels(images, output, runs=1):
+    """File name endings for an SVG with its preview, or for layers: logo.svg + logo-preview.png, x-layer-1.png ..."""
+    if output not in ("svg", "layers"):
+        return None
+    labels, set_no, layer = [], 0, 0
+    for _, mime in images:
+        if output == "svg":
+            if mime == "image/svg+xml":
+                set_no += 1
+            pre = f"-{set_no}" if runs > 1 else ""
+            labels.append(pre if mime == "image/svg+xml" else f"{pre}-preview")
+        else:
+            layer += 1
+            labels.append(f"-layer-{layer}")
+    return labels
+
+
 def finish(a, cfg, spec, task, model, prompt, params, refs, images, usage, t0, extra=None):
     """Save images, print their paths, append the log entry."""
     if not images:
         die("the provider returned no image")
-    paths = save_images(images, a.out, prompt, a.overwrite, cfg)
+    paths = save_images(images, a.out, prompt, a.overwrite, cfg, output_labels(images, (extra or {}).get("output"), a.n))
     secs = round(time.time() - t0, 1)
     log(f"  done in {secs}s, {len(paths)} image(s)")
     for p in paths:
@@ -1005,8 +1044,12 @@ def estimate_cost(entry, cfg):
         text = d.get("text_tokens") or 0
         image = d.get("image_tokens") if d.get("image_tokens") is not None else (u.get("input_tokens", 0) - text)
         return (text * p.get("text_in", 0) + image * p.get("image_in", 0) + u.get("output_tokens", 0) * p["image_out"]) / 1e6
+    count = entry.get("billed_images") or len(entry.get("outputs") or [])
+    size = str((entry.get("params") or {}).get("image_size") or "").upper()
+    if p.get(f"per_image_{size}"):
+        return p[f"per_image_{size}"] * count
     if p.get("per_image"):
-        return p["per_image"] * len(entry.get("outputs") or [])
+        return p["per_image"] * count
     return 0.0
 
 
@@ -1157,40 +1200,105 @@ def run_xai(a, cfg, spec, task):
 
 
 def run_gemini(a, cfg, spec, task):
-    """Google Gemini image models (Nano Banana) through the Interactions API."""
+    """Google Gemini image models (Nano Banana) through the Interactions API.
+
+    Nano Banana 3 also makes layered SVG (--svg), transparent PNG layers (--layers) and transparent backgrounds."""
     key = "<dry-run>" if a.dry_run else require_key(spec)
+    svg, layers = getattr(a, "svg", False), getattr(a, "layers", False)
+    if layers and a.image and not a.prompt and not a.prompt_file:
+        a.prompt = "the background, each main object and each block of text"
     prompt = read_prompt(a)
     refs = check_refs(a.image)
-    note_unsupported(a, spec["label"], ["quality", "background", "size", "mask", "compression", "moderation"])
+    transparent = (a.background or "") == "transparent"
+    note_unsupported(a, spec["label"], ["quality", "size", "mask", "compression", "moderation"])
+    if a.background and not transparent:
+        log(f"  note: {spec['label']} ignores --background {a.background}")
     model = a.model or pref(cfg, spec, "model", "gemini_model")
+    if (svg or layers or transparent) and spec["name"] == "gemini" and model not in GEMINI_LAYER_MODELS:
+        log(f"  note: {model} can't do {'SVG' if svg else 'layers' if layers else 'transparency'}; using {GEMINI_LAYER_MODELS[0]}")
+        model = GEMINI_LAYER_MODELS[0]
     fmt = {"type": "image"}
     if a.aspect:
         w, h = parse_aspect(a.aspect)
         fmt["aspect_ratio"] = f"{w:g}:{h:g}"
+    elif refs and (layers or svg):
+        # layers must line up with the image they come from
+        fmt["aspect_ratio"] = nearest_aspect(image_aspect(refs[0]) or "1:1", GEMINI_ASPECTS)
     resolution = a.resolution or pref(cfg, spec, "resolution")
     if resolution:
         fmt["image_size"] = resolution.upper()
-    inputs = [{"type": "text", "text": prompt}] + [
-        {"type": "image", "mime_type": mime_of(p), "data": base64.b64encode(p.read_bytes()).decode()} for p in refs]
+    if transparent and not layers and not svg:
+        fmt.update(background="transparent", mime_type="image/png")
+    elif layers:
+        fmt["mime_type"] = "image/png"
+    text = gemini_layer_prompt(prompt, bool(refs)) if layers else prompt
+    inputs = [{"type": "image", "mime_type": mime_of(p), "data": base64.b64encode(p.read_bytes()).decode()}
+              for p in refs] + [{"type": "text", "text": text}]
     body = {"model": model, "input": inputs, "response_format": fmt}
+    if svg:
+        body["response_modalities"] = ["text", "image"]
+        body["generation_config"] = {"image_config": {"task": "svg_layering"}}
+    elif layers:
+        body["generation_config"] = {"thinking_level": "high"}
     body.update(parse_extra(a.extra))
-    params = {k: v for k, v in fmt.items() if k != "type"}
+    params = {k: v for k, v in fmt.items() if k not in ("type", "mime_type")}
+    if svg:
+        params["output"] = "svg"
+    if layers:
+        params["output"] = "layers"
     if a.n > 1:
         params["n"] = a.n
-    log(f"{spec['label']} {model} | {'edit with ' + str(len(refs)) + ' ref(s)' if refs else 'generate'} | {params or 'defaults'}")
+    what = "layered SVG" if svg else "layers" if layers else ("edit with " + str(len(refs)) + " ref(s)") if refs else "generate"
+    log(f"{spec['label']} {model} | {what} | {params or 'defaults'}")
     if a.dry_run:
         return log(json.dumps({**body, "input": [i if i["type"] == "text" else "<image>" for i in inputs]}, indent=2))
     t0 = time.time()
     headers = {"x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": GEMINI_API_REVISION}
-    skip = {hashlib.sha1(p.read_bytes()).hexdigest() for p in refs}
+    skip = tuple(hashlib.sha1(p.read_bytes()).hexdigest() for p in refs)
     images, usage = [], None
-    for _ in range(a.n):  # one image per request
+    for _ in range(a.n):  # one image (or one set of layers / one SVG) per request
         resp = http("POST", spec["base_url"].rstrip("/") + "/interactions", headers, json.dumps(body).encode())
-        images += find_inline_images(resp, skip)
+        got = gemini_output_images(resp, skip)
+        if svg and not any(m == "image/svg+xml" for _, m in got):
+            die(f"no SVG in the answer: {brief_response(resp)}")
+        images += order_svg_first(got) if svg else got
         usage = resp.get("usage") or resp.get("usageMetadata") or resp.get("usage_metadata") or usage
         if not images:
             die(f"no image in the answer: {brief_response(resp)}")
-    finish(a, cfg, spec, task, model, prompt, params, refs, images, usage, t0)
+    if layers:
+        log(f"  {len(images)} layer(s): the first is the background, the rest go on top in order")
+    billed = sum(1 for _, m in images if m != "image/svg+xml") or len(images)
+    finish(a, cfg, spec, task, model, prompt, params, refs, images, usage, t0,
+           extra={"billed_images": billed, **({"output": params["output"]} if svg or layers else {})})
+
+
+def gemini_layer_prompt(prompt, from_image):
+    """Nano Banana 3 splits an image into layers when asked in words (there's no layer task in the API)."""
+    rules = ("Return 3 to 6 separate full-canvas registered PNG layers, all the same size and aligned exactly: "
+             "layer 1 is the background with everything that stood in front of it removed and the hidden areas filled in; "
+             "each further layer holds one main object or one block of text on a fully transparent background, "
+             "at exactly the same pixel position and scale as in the full picture, ordered from back to front. "
+             "Stacked in order, the layers must recreate the full picture exactly.")
+    if from_image:
+        return f"Decompose this image into separate layers. {rules} What to separate: {prompt}"
+    return f"Create this picture as separate layers: {prompt}. {rules}"
+
+
+def gemini_output_images(resp, skip=()):
+    """Images of the model's answer; thought images (not billed, not part of the result) are left out."""
+    steps = resp.get("steps") if isinstance(resp, dict) else None
+    if isinstance(steps, list) and steps:
+        found = []
+        for step in steps:
+            if isinstance(step, dict) and step.get("type") == "model_output":
+                found += find_inline_images(step, skip + tuple(hashlib.sha1(d).hexdigest() for d, _ in found))
+        return found
+    return find_inline_images(resp, skip)
+
+
+def order_svg_first(images):
+    """The SVG first, then its PNG preview: both get the same name, the preview with -preview."""
+    return sorted(images, key=lambda im: im[1] != "image/svg+xml")
 
 
 def brief_response(resp):
@@ -2569,8 +2677,20 @@ def api_message(spec, e):
 LIMIT_HINT = "Paid images are paused until next month; subscriptions still work. Change it in ImageGenKit › Settings › Limits"
 
 
+def check_output_kind(a, spec):
+    """--svg / --layers only where the provider can make them."""
+    svg, layers = getattr(a, "svg", False), getattr(a, "layers", False)
+    if svg and layers:
+        die("choose --svg or --layers, not both")
+    if svg and spec["type"] not in CAN_SVG:
+        die(f"{spec['label']} can't make SVG. Use: imagegenkit svg \"...\" (Google Gemini)")
+    if layers and spec["type"] not in CAN_LAYERS:
+        die(f"{spec['label']} can't make layers. Use: imagegenkit layered \"...\" (Google Gemini)")
+
+
 def run_provider(a, cfg):
     spec = all_providers(cfg)[a.cmd]
+    check_output_kind(a, spec)
     try:
         if not a.dry_run:
             check_limits(cfg, spec)
@@ -2584,7 +2704,7 @@ def run_provider(a, cfg):
 
 
 def run_task(a, cfg):
-    """draft / final / edit / transparent: the provider from your settings, then the fallback order."""
+    """draft / final / edit / transparent / svg / layered: the provider from your settings, then the fallback order."""
     task = a.cmd
     preset = cfg["tasks"].get(task) or {}
     provs = all_providers(cfg)
@@ -2603,6 +2723,12 @@ def run_task(a, cfg):
         if task == "transparent" and spec["type"] not in CAN_TRANSPARENT:
             skipped.append(f"{name}: no transparency")
             continue
+        if task == "svg" and spec["type"] not in CAN_SVG:
+            skipped.append(f"{name}: no SVG")
+            continue
+        if task == "layered" and spec["type"] not in CAN_LAYERS:
+            skipped.append(f"{name}: no layers")
+            continue
         ok, why = readiness(spec)
         if not ok:
             skipped.append(f"{name}: {why}")
@@ -2616,6 +2742,10 @@ def run_task(a, cfg):
             a.background = "transparent"
             if not a.format and not (a.out and Path(a.out).suffix):
                 a.format = "png"
+        if task == "svg":
+            a.svg, a.layers = True, False
+        if task == "layered":
+            a.layers, a.svg = True, False
         try:
             if not a.dry_run:
                 check_limits(cfg, spec)
@@ -2635,7 +2765,7 @@ def run_task(a, cfg):
     if limit:
         die(f"{limit}. {LIMIT_HINT}")
     die(f"no provider ready for '{task}' ({'; '.join(skipped) or 'none configured'}). "
-        "Set one up in the ImageGenKit app, or: imagegenkit set-key openai")
+        "Set one up in the ImageGenKit app, or: imagegenkit set-key " + ("gemini" if task in ("svg", "layered") else "openai"))
 
 
 # ---------- utility commands ----------
@@ -3064,6 +3194,8 @@ def add_gen_args(p, task=False):
     p.add_argument("--compression", type=int, help="0-100 for jpeg/webp (OpenAI)")
     p.add_argument("--moderation", help="auto | low (OpenAI)")
     p.add_argument("--mask", help="PNG mask with alpha, transparent = area to edit (OpenAI)")
+    p.add_argument("--svg", action="store_true", help="layered SVG with editable text plus a PNG preview (Gemini)")
+    p.add_argument("--layers", action="store_true", help="transparent PNG layers instead of one flat image (Gemini)")
     p.add_argument("--extra", action="append", help="pass-through API param key=value (JSON values ok)")
     p.add_argument("--overwrite", action="store_true", help="overwrite existing output instead of adding -2, -3")
     p.add_argument("--dry-run", action="store_true", help="show the request without calling the provider")

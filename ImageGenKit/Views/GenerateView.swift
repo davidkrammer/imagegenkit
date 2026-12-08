@@ -25,6 +25,7 @@ struct GenerateView: View {
     @State private var background = "auto"
     @State private var format = "png"
     @State private var model = ""
+    @State private var output = "image"
     @State private var loadedFor = ""
     @State private var showMore = false
 
@@ -82,7 +83,7 @@ struct GenerateView: View {
     private var options: GenerateOptions {
         GenerateOptions(aspect: aspect, size: size, count: count, quality: quality, background: background,
                         format: format, compression: compression, moderation: moderation,
-                        model: provider?.kind == .local ? localModel : model)
+                        model: provider?.kind == .local ? localModel : model, output: output)
     }
 
     /// Local models the current request can use (only ones that edit when there are references).
@@ -439,7 +440,14 @@ struct GenerateView: View {
         let backgrounds = GenerateSpec.backgrounds(p.kind)
         let formats = GenerateSpec.formats(p.kind)
         let openai = p.kind == .openai
+        let outputs = GenerateSpec.outputs(p.kind)
         return VStack(alignment: .leading, spacing: 0) {
+            if !outputs.isEmpty {
+                row("Output") {
+                    GenerateSegmented(options: outputs, selection: $output, label: GenerateSpec.outputLabel)
+                }
+                if !qualities.isEmpty || !backgrounds.isEmpty || !formats.isEmpty { divider }
+            }
             if !qualities.isEmpty {
                 row("Quality") {
                     GenerateSegmented(options: ["auto"] + qualities, selection: $quality, label: \.capitalized)
@@ -646,6 +654,7 @@ struct GenerateView: View {
     /// What "More" changed from the provider's plain defaults, e.g. "High · Transparent · WebP".
     private func moreSummary(_ p: ProviderInfo) -> String {
         var parts: [String] = []
+        if output != "image", GenerateSpec.outputs(p.kind).contains(output) { parts.append(GenerateSpec.outputLabel(output)) }
         if GenerateSpec.qualities(p.kind).contains(quality) { parts.append(quality.capitalized) }
         if background == "transparent", GenerateSpec.backgrounds(p.kind).contains(background) { parts.append("Transparent") }
         if format != "png", GenerateSpec.formats(p.kind).contains(format) { parts.append(GenerateSpec.formatLabel(format)) }

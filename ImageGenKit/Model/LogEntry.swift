@@ -70,6 +70,10 @@ nonisolated struct LogEntry: Identifiable, Sendable, Hashable {
     let grokUsage: GrokUsage?
     let reportedCostUSD: Double?  // billed cost the provider reported, if any
     let project: String
+    /// Images the provider bills (an SVG and its preview are one; each layer is one). nil: one per output.
+    var billedImages: Int? = nil
+    /// "svg" or "layers" when the run made those instead of flat images.
+    var output: String? = nil
 
     var imageCount: Int { outputs.count }
 
@@ -83,6 +87,8 @@ nonisolated struct LogEntry: Identifiable, Sendable, Hashable {
     }
 
     var kindLabel: String {
+        if task == "svg" || output == "svg" { return "SVG" }
+        if task == "layered" || output == "layers" { return "Layers" }
         if let task { return task.capitalized }
         if type == "grok-build" { return param("tool") == "image_edit" ? "Edit" : "Generate" }
         return refs.isEmpty ? "Generate" : "Edit"

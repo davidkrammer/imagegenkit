@@ -3,17 +3,44 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// The tasks imagegen routes to a provider (`imagegen draft|final|edit|transparent`).
+/// The tasks imagegenkit routes to a provider (`imagegenkit draft|final|edit|transparent|svg|layered`).
 enum ImageTask: String, CaseIterable, Identifiable {
-    case draft, final, edit, transparent
+    case draft, final, edit, transparent, svg, layered
     var id: String { rawValue }
-    var label: String { rawValue.capitalized }
+    var label: String {
+        switch self {
+        case .svg: "SVG"
+        case .layered: "Layers"
+        default: rawValue.capitalized
+        }
+    }
     var icon: String {
         switch self {
         case .draft: "scribble"
         case .final: "sparkles"
         case .edit: "wand.and.stars"
         case .transparent: "square.dashed"
+        case .svg: "point.topleft.down.to.point.bottomright.curvepath"
+        case .layered: "square.3.layers.3d"
+        }
+    }
+
+    /// Only some providers can do this task (nil: every provider).
+    func allows(_ p: ProviderInfo) -> Bool {
+        switch self {
+        case .transparent: p.canTransparent
+        case .svg: p.canSVG
+        case .layered: p.canLayers
+        default: true
+        }
+    }
+
+    /// Shown when no ready provider can do the task.
+    var needs: String {
+        switch self {
+        case .transparent: "Needs OpenAI or Gemini"
+        case .svg, .layered: "Needs Google Gemini"
+        default: "No provider"
         }
     }
 }
@@ -42,7 +69,11 @@ struct ProviderInfo: Identifiable, Hashable {
 
     var needsKey: Bool { !kind.isKeyless }
     var keychainService: String { "imagegenkit-\(id)" }
-    var canTransparent: Bool { kind == .openai }
+    var canTransparent: Bool { kind == .openai || kind == .gemini }
+    /// Layered SVG with editable text (Gemini Nano Banana 3).
+    var canSVG: Bool { kind == .gemini }
+    /// An image split into transparent PNG layers (Gemini Nano Banana 3).
+    var canLayers: Bool { kind == .gemini }
     var color: Color { ProviderStyle.color(id) }
 
     static let builtins: [ProviderInfo] = [
@@ -117,7 +148,7 @@ final class ConfigStore {
         "openai_model": "gpt-image-2.5-flare",
         "openai_edit_model": "gpt-image-2.5-sunburst",
         "xai_model": "grok-imagine-image",
-        "gemini_model": "gemini-nano-banana-2.1",
+        "gemini_model": "gemini-nano-banana-3",
         "resolution": "2K",
         "quality": "medium",
         "output_dir": "~/Pictures/ImageGenKit",
@@ -128,13 +159,16 @@ final class ConfigStore {
         "final": ["provider": "openai"],
         "edit": ["provider": "openai"],
         "transparent": ["provider": "openai"],
+        "svg": ["provider": "gemini"],
+        "layered": ["provider": "gemini"],
     ]
     /// Price estimates (USD). Checked 2026-11-09: OpenAI GPT Image 2.5 per 1M tokens (developers.openai.com/api/docs/pricing),
     /// xAI grok-imagine-image per image (docs.x.ai/docs/models), Gemini Nano Banana 2.1 at 1K per image (ai.google.dev pricing).
     static let defaultPrices: [String: [String: Double]] = [
         "openai": ["text_in": 5, "image_in": 8, "image_out": 30],
         "xai": ["per_image": 0.02],
-        "gemini": ["per_image": 0.0336],
+        // Nano Banana 3 per image size, Standard tier (aistudio.google.com/docs/models/gemini-nano-banana-3, 2026-12-08).
+        "gemini": ["per_image": 0.0336, "per_image_1K": 0.0336, "per_image_2K": 0.0504, "per_image_4K": 0.113, "per_image_8K": 0.3402],
     ]
 
     init(url: URL = Paths.config.appending(path: "config.json")) {
@@ -428,7 +462,11 @@ final class ConfigStore {
             let image = u.inputImageTokens ?? (u.inputTextTokens == nil ? u.inputTokens : max(0, u.inputTokens - text))
             return (Double(text) * textIn + Double(image) * imageIn + Double(u.outputTokens) * out) / 1_000_000
         }
-        if let perImage = price(e.provider, model: e.model, "per_image") { return perImage * Double(e.imageCount) }
+        let billed = Double(e.billedImages ?? e.imageCount)
+        if let size = e.param("image_size")?.uppercased(), let perSize = price(e.provider, model: e.model, "per_image_\(size)") {
+            return perSize * billed
+        }
+        if let perImage = price(e.provider, model: e.model, "per_image") { return perImage * billed }
         return 0
     }
 }

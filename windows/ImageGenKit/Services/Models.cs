@@ -141,6 +141,8 @@ public sealed class ProviderRow
     public string? KeyUrl { get; init; }
     public bool? Tested { get; init; }
     public bool Transparent { get; init; }
+    public bool Svg { get; init; }
+    public bool Layers { get; init; }
     public bool Edits { get; init; }
     public List<string> Models { get; init; } = [];
     public string? Model { get; init; }
@@ -163,6 +165,8 @@ public sealed class ProviderRow
         KeyUrl = e.Str("key_url") is { Length: > 0 } k ? k : null,
         Tested = e.Obj("tested").ValueKind is JsonValueKind.True or JsonValueKind.False ? e.Bool("tested") : null,
         Transparent = e.Bool("transparent"),
+        Svg = e.Bool("svg"),
+        Layers = e.Bool("layers"),
         Edits = e.Bool("edits", true),
         Models = e.Strings("models").Where(s => s is not null).Select(s => s!).ToList(),
         Model = e.Str("model") is { Length: > 0 } m ? m : null,

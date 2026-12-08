@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import ImageIO
@@ -160,6 +161,7 @@ nonisolated enum Thumbnails {
     }
 
     static func downsample(_ url: URL, maxPixel: Int) -> CGImage? {
+        if SVGImage.isSVG(url) { return SVGImage.render(url, maxPixel: maxPixel) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         let options: [CFString: Any] = [
@@ -172,11 +174,13 @@ nonisolated enum Thumbnails {
     }
 
     static func decode(_ url: URL) -> CGImage? {
+        if SVGImage.isSVG(url) { return SVGImage.render(url, maxPixel: 4096) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     static func pixelSize(_ url: URL) -> CGSize? {
+        if SVGImage.isSVG(url) { return SVGImage.size(url) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int
@@ -185,10 +189,36 @@ nonisolated enum Thumbnails {
     }
 
     private static func hasAlpha(_ url: URL) -> Bool {
+        if SVGImage.isSVG(url) { return true }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         else { return false }
         return props[kCGImagePropertyHasAlpha] as? Bool ?? false
+    }
+}
+
+/// SVG files (Gemini's layered SVG): ImageIO can't read them, AppKit draws them.
+nonisolated enum SVGImage {
+    static func isSVG(_ url: URL) -> Bool { url.pathExtension.lowercased() == "svg" }
+
+    static func size(_ url: URL) -> CGSize? {
+        guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return nil }
+        return image.size
+    }
+
+    /// The drawing at most `maxPixel` on its longer side, with a transparent background.
+    static func render(_ url: URL, maxPixel: Int) -> CGImage? {
+        guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return nil }
+        let scale = CGFloat(maxPixel) / max(image.size.width, image.size.height)
+        let w = max(1, Int(image.size.width * scale)), h = max(1, Int(image.size.height * scale))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let previous = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.current = previous
+        return ctx.makeImage()
     }
 }
 

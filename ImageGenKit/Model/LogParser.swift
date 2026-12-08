@@ -68,7 +68,8 @@ nonisolated struct LogParser {
             seconds: (obj["seconds"] as? NSNumber)?.doubleValue, cwd: cwd,
             grokSession: obj["grok_session"] as? String, caller: caller,
             openAIUsage: openAIUsage, grokUsage: grokUsage, reportedCostUSD: reportedCost,
-            project: ProjectNamer.name(cwd: cwd, outputs: outputs))
+            project: ProjectNamer.name(cwd: cwd, outputs: outputs),
+            billedImages: Self.int(obj["billed_images"]), output: obj["output"] as? String)
     }
 
     private func resolve(_ path: String, cwd: String) -> String {

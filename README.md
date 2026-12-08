@@ -29,7 +29,8 @@
 - **Gallery and history.** Everything you or your agents made, with prompts, sizes, costs and files. Use any image as a reference for the next one.
 - **Usage and costs** per day, month, provider and project, plus a **menu bar** item with this month's spend, per-provider bars and recent images.
 - **Monthly limits.** Set a spend or image limit. You get a notice at 80 % and 100 %, and if you choose "Stop paid images", paid providers pause until next month while your subscriptions keep working, for you and for your agents.
-- **Settings per provider.** Model, quality, size, background and format for each provider, plus "Use for": which provider makes drafts, finals, edits and transparent PNGs. If one isn't set up, the next one in your list is used.
+- **SVG and layers.** With a Google Gemini key, Nano Banana 3 makes layered SVG files with editable text (plus a PNG preview), and splits a picture into transparent PNG layers: the background with the hidden parts filled in, then each object and text block on its own layer. Pick **Output › SVG** or **Layers** in Generate, or run `imagegenkit svg` / `imagegenkit layered`.
+- **Settings per provider.** Model, quality, size, background and format for each provider, plus "Use for": which provider makes drafts, finals, edits, transparent PNGs, SVG and layers. If one isn't set up, the next one in your list is used.
 - **For AI agents.** Installs the `imagegenkit` command and a skill for Claude Code and Codex, so your agent makes images that follow your settings.
 - **Stays up to date.** The app updates itself from GitHub and keeps the `imagegenkit` command and agent skills current. Without the app, the command checks for a new release once a day and updates itself (`imagegenkit update` does it now; set `"auto_update": false` in the config to turn it off). The provider list updates without a new version.
 
@@ -134,6 +135,8 @@ imagegenkit draft "a cozy reading nook, warm light" -o nook.jpg   # quick, cheap
 imagegenkit final "product photo of a red mug on marble" -o mug.png --aspect 4:5
 imagegenkit edit "same mug on a wooden table" -i mug.png -o mug-wood.png
 imagegenkit transparent "flat sticker of a smiling sun" -o sun.png
+imagegenkit svg "minimal fox logo, two colours" -o fox.svg      # layered SVG + fox-preview.png (Gemini)
+imagegenkit layered -i poster.png -o poster.png                # poster-layer-1.png (background), -layer-2.png ... (Gemini)
 imagegenkit codex "..."                        # one provider directly (openai, grok, codex, gemini, local, ...)
 imagegenkit local "..." -m z-image-turbo       # on this Mac, free
 imagegenkit local-models list | search klein | add flux2-klein-4b | remove <id>

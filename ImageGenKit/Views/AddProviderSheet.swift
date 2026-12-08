@@ -543,7 +543,7 @@ struct AddProviderCustom: View {
     @State private var phase: AddProviderPhase = .idle
 
     private static let reserved: Set<String> = [
-        "openai", "grok", "xai", "gemini", "draft", "final", "edit", "transparent", "check", "models", "config",
+        "openai", "grok", "xai", "gemini", "draft", "final", "edit", "transparent", "svg", "layered", "check", "models", "config",
         "providers", "provider", "version", "help", "log", "set-key", "delete-key",
     ]
 

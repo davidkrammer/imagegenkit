@@ -51,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
 def args(**kw):
     a = dict(prompt="a cat", prompt_file=None, out=None, image=None, n=1, model=None, aspect=None, resolution=None,
              size=None, quality=None, background=None, format=None, compression=None, moderation=None, mask=None,
-             extra=None, overwrite=False, dry_run=False, provider=None)
+             extra=None, overwrite=False, dry_run=False, provider=None, svg=False, layers=False)
     a.update(kw)
     return types.SimpleNamespace(**a)
 
@@ -545,6 +545,114 @@ def io_capture(fn):
     with contextlib.redirect_stdout(buf):
         fn()
     return buf.getvalue()
+
+
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><g id="bg"><rect width="8" height="8"/></g><text>Hi</text></svg>'
+
+
+class GeminiHandler(BaseHTTPRequestHandler):
+    """A fake Interactions API: a thought image (must be ignored), then the model's answer."""
+    requests = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        GeminiHandler.requests.append({"path": self.path, "key": self.headers.get("x-goog-api-key"), "body": body})
+        b64 = lambda d: base64.b64encode(d).decode()
+        if (body.get("generation_config") or {}).get("image_config", {}).get("task") == "svg_layering":
+            out = [{"type": "image", "mime_type": "image/png", "data": b64(PNG + b"preview")},
+                   {"type": "text", "text": "Here is your SVG."},
+                   {"type": "image", "mime_type": "image/svg+xml", "data": b64(SVG)}]
+        else:
+            out = [{"type": "image", "mime_type": "image/png", "data": b64(PNG + bytes([i]))} for i in range(3)]
+        raw = json.dumps({"steps": [{"type": "thought", "content": [{"type": "image", "mime_type": "image/png",
+                                                                      "data": b64(PNG + b"thought")}]},
+                                    {"type": "model_output", "content": out}],
+                          "usage": {"total_output_tokens": 1680}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class GeminiTests(unittest.TestCase):
+    """svg and layered tasks: requests, files, names and cost."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), GeminiHandler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.spec = dict(igk.BUILTIN_PROVIDERS["gemini"], name="gemini", builtin=True,
+                        base_url=f"http://127.0.0.1:{cls.server.server_port}/v1beta")
+        os.environ["GEMINI_API_KEY"] = "test-key"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        os.environ.pop("GEMINI_API_KEY", None)
+
+    def run_gemini(self, task, **kw):
+        out = tempfile.mkdtemp(dir=HOME) + "/"
+        a = args(out=out, svg=task == "svg", layers=task == "layered", resolution="2K", **kw)
+        GeminiHandler.requests.clear()
+        stderr_capture(lambda: igk.run_gemini(a, igk.load_config(), self.spec, task))
+        entry = json.loads(igk.LOG_FILE.read_text(encoding="utf-8").splitlines()[-1])
+        return GeminiHandler.requests[-1], sorted(Path(out).iterdir()), entry
+
+    def test_svg_saves_the_svg_and_its_preview(self):
+        req, files, entry = self.run_gemini("svg", prompt="fox logo")
+        body = req["body"]
+        self.assertEqual(req["path"], "/v1beta/interactions")
+        self.assertEqual(req["key"], "test-key")
+        self.assertEqual(body["model"], "gemini-nano-banana-3")
+        self.assertEqual(body["generation_config"]["image_config"]["task"], "svg_layering")
+        self.assertEqual(body["response_format"]["image_size"], "2K")
+        names = [f.name for f in files]
+        self.assertEqual(len(files), 2, names)
+        svg = next(f for f in files if f.suffix == ".svg")
+        self.assertEqual(svg.read_bytes(), SVG)
+        self.assertTrue(any(n.endswith("-preview.png") for n in names), names)
+        self.assertEqual(entry["output"], "svg")
+        self.assertEqual(entry["billed_images"], 1)
+        self.assertAlmostEqual(igk.estimate_cost(entry, igk.load_config()), 0.0504)
+
+    def test_layers_from_an_image(self):
+        src = Path(HOME) / "src.png"
+        src.write_bytes(PNG)
+        req, files, entry = self.run_gemini("layered", prompt=None, image=[str(src)])
+        body = req["body"]
+        self.assertEqual(body["input"][0]["type"], "image")
+        self.assertIn("Decompose this image", body["input"][-1]["text"])
+        self.assertEqual(body["response_format"]["aspect_ratio"], "1:1")
+        self.assertEqual(body["response_format"]["mime_type"], "image/png")
+        self.assertNotIn("background", body["response_format"])
+        self.assertEqual([f.name.rsplit("-layer-", 1)[1] for f in files], ["1.png", "2.png", "3.png"])
+        self.assertEqual(entry["billed_images"], 3)  # the thought image is neither saved nor billed
+        self.assertAlmostEqual(igk.estimate_cost(entry, igk.load_config()), 3 * 0.0504)
+
+    def test_transparent_uses_nano_banana_3(self):
+        a = args(background="transparent", model="gemini-nano-banana-2.1", resolution="1K", svg=False, layers=False,
+                 out=tempfile.mkdtemp(dir=HOME) + "/")
+        GeminiHandler.requests.clear()
+        stderr_capture(lambda: igk.run_gemini(a, igk.load_config(), self.spec, "transparent"))
+        body = GeminiHandler.requests[-1]["body"]
+        self.assertEqual(body["model"], "gemini-nano-banana-3")
+        self.assertEqual(body["response_format"]["background"], "transparent")
+
+    def test_only_gemini_makes_svg_and_layers(self):
+        openai = dict(igk.BUILTIN_PROVIDERS["openai"], name="openai")
+        with self.assertRaises(SystemExit):
+            stderr_capture(lambda: igk.check_output_kind(args(svg=True, layers=False), openai))
+        igk.check_output_kind(args(svg=True, layers=False), self.spec)
+        self.assertEqual(igk.load_config()["tasks"]["svg"]["provider"], "gemini")
+        self.assertEqual(igk.load_config()["tasks"]["layered"]["provider"], "gemini")
+
+    def test_sniffs_svg(self):
+        self.assertEqual(igk.sniff(SVG), "image/svg+xml")
+        self.assertEqual(igk.sniff(b'<?xml version="1.0"?>\n' + SVG), "image/svg+xml")
+        self.assertEqual(igk.sniff(b"<html>no</html>"), "image/png")
 
 
 def stderr_capture(fn):

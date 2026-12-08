@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-21T22:00",
+  "updated": "2026-12-08T12:00",
   "providers": [
     {
       "id": "openai",
@@ -143,8 +143,8 @@
       "name": "Google Gemini",
       "adapter": "gemini",
       "auth": "key",
-      "tagline": "Nano Banana image models from Google.",
-      "price_hint": "About $0.03–0.11 per image",
+      "tagline": "Nano Banana image models from Google, with layered SVG, layers and transparent backgrounds.",
+      "price_hint": "About $0.03 (1K), $0.05 (2K), $0.11 (4K) per image",
       "key_url": "https://aistudio.google.com/apikey",
       "steps": [
         {
@@ -163,17 +163,24 @@
         }
       ],
       "prices": {
-        "per_image": 0.0336
+        "per_image": 0.0336,
+        "per_image_1K": 0.0336,
+        "per_image_2K": 0.0504,
+        "per_image_4K": 0.113,
+        "per_image_8K": 0.3402
       },
       "models": [
+        "gemini-nano-banana-3",
         "gemini-nano-banana-2.1",
         "gemini-3.1-flash-image",
         "gemini-3-pro-image",
         "gemini-3.1-flash-lite-image"
       ],
-      "transparent": false,
+      "transparent": true,
       "tested": false,
-      "model": "gemini-nano-banana-2.1"
+      "model": "gemini-nano-banana-3",
+      "svg": true,
+      "layers": true
     },
     {
       "id": "openrouter",

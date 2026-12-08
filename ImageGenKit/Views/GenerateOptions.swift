@@ -40,8 +40,21 @@ enum GenerateSpec {
     static func backgrounds(_ kind: ProviderKind) -> [String] {
         switch kind {
         case .openai: ["auto", "opaque", "transparent"]
-        case .codex: ["auto", "transparent"]
+        case .codex, .gemini: ["auto", "transparent"]
         default: []
+        }
+    }
+
+    /// What comes back: one image, a layered SVG with a PNG preview, or transparent PNG layers (Gemini Nano Banana 3).
+    static func outputs(_ kind: ProviderKind) -> [String] {
+        kind == .gemini ? ["image", "svg", "layers"] : []
+    }
+
+    static func outputLabel(_ o: String) -> String {
+        switch o {
+        case "svg": "SVG"
+        case "layers": "Layers"
+        default: "Image"
         }
     }
 
@@ -121,6 +134,7 @@ struct GenerateOptions: Equatable {
     var compression = 85.0
     var moderation = "auto"
     var model = ""
+    var output = "image"
 
     /// Command line for `imagegenkit <provider> - ...`; the prompt goes to stdin.
     func arguments(for p: ProviderInfo, references: [URL], mask: URL?) -> [String] {
@@ -143,6 +157,10 @@ struct GenerateOptions: Equatable {
             if GenerateSpec.qualities(p.kind).contains(quality) { a += ["--quality", quality] }
             if background == "transparent", GenerateSpec.backgrounds(p.kind).contains(background) { a += ["--background", background] }
             if format != "png", GenerateSpec.formats(p.kind).contains(format) { a += ["--format", format] }
+        }
+        if GenerateSpec.outputs(p.kind).contains(output) {
+            if output == "svg" { a += ["--svg"] }
+            if output == "layers" { a += ["--layers"] }
         }
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if GenerateSpec.hasModel(p.kind) && !m.isEmpty { a += ["-m", m] }
@@ -178,6 +196,7 @@ nonisolated enum GenerateImageLoader {
     /// Downsampled image for display (results can be 4K).
     static func load(_ url: URL, maxPixel: Int) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
+            if SVGImage.isSVG(url) { return SVGImage.render(url, maxPixel: maxPixel) }
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                          kCGImageSourceThumbnailMaxPixelSize: maxPixel,

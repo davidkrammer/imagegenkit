@@ -1,9 +1,9 @@
 ---
 name: imagegenkit
-description: Generate or edit images with the local `imagegenkit` command (ImageGenKit). Use it whenever the user asks to create, generate, render, mock up or edit an image, or a task needs a raster image asset (photos, product shots, thumbnails, mockups, icons, illustrations, backgrounds, app/store assets, transparent PNGs, restyles, combining reference images).
+description: Generate or edit images with the local `imagegenkit` command (ImageGenKit). Use it whenever the user asks to create, generate, render, mock up or edit an image, or a task needs a raster image asset (photos, product shots, thumbnails, mockups, icons, illustrations, backgrounds, app/store assets, transparent PNGs, restyles, combining reference images), a layered SVG with editable text, or an image split into layers.
 metadata:
   managed-by: ImageGenKit
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # Images with `imagegenkit`
@@ -17,7 +17,12 @@ imagegenkit draft "PROMPT" -o out.jpg          # quick mockups, ideas, drafts (c
 imagegenkit final "PROMPT" -o out.png          # final designs and final-level mockups
 imagegenkit edit "PROMPT" -i in.png -o out.png # edit or refine an image (repeat -i to combine)
 imagegenkit transparent "PROMPT" -o out.png    # transparent PNG: logo, sticker, cut-out
+imagegenkit svg "PROMPT" -o design.svg         # layered SVG with editable text + design-preview.png
+imagegenkit layered -i in.png -o parts.png     # split an image into PNG layers: parts-layer-1.png (background) ...
+imagegenkit layered "PROMPT" -o parts.png      # or make a new picture as layers
 ```
+
+**SVG and layers** (Google Gemini, Nano Banana 3, about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K per image or layer): use `svg` when the result must be edited as vectors or text later (laser and UV-print designs, logos, icons, posters with text); it saves the `.svg` and a `-preview.png` (look at the preview). Use `layered` when parts of a picture must be moved, swapped or printed separately; layer 1 is the background with hidden areas filled in, the rest go on top in order. Say in the prompt which parts to separate. Both need a Gemini key; if `imagegenkit providers` shows gemini isn't ready, tell the user to add one in ImageGenKit › Settings › Providers. For an exact logo, the generated SVG is a starting point: check the paths and text before calling it final.
 
 Common options: `--aspect 16:9`, `-n 2`, `-i ref.png`, `-f prompt.txt`, `--dry-run`. Run `imagegenkit <task> -h` for more.
 Only if the user asks for a specific provider: `imagegenkit openai|grok|codex|xai|gemini|local|<other> "PROMPT"` or `imagegenkit draft -p openai ...`.

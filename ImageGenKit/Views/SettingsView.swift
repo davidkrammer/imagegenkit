@@ -211,7 +211,7 @@ struct SettingsTasksSection: View {
             ForEach(Array(ImageTask.allCases.enumerated()), id: \.element) { i, task in
                 if i > 0 { SettingsDivider(inset: 58) }
                 SettingsRow(icon: task.icon, title: task.label, detail: hint(task)) {
-                    picker(task, enabled: task == .transparent ? enabled.filter(\.canTransparent) : enabled)
+                    picker(task, enabled: enabled.filter(task.allows))
                 }
             }
         }
@@ -221,7 +221,7 @@ struct SettingsTasksSection: View {
     private func picker(_ task: ImageTask, enabled: [ProviderInfo]) -> some View {
         let binding = config.taskBinding(task, "provider")
         if enabled.isEmpty {
-            Text(task == .transparent ? "Needs OpenAI" : "No provider").foregroundStyle(.secondary)
+            Text(task.needs).foregroundStyle(.secondary)
         } else {
             Picker(task.label, selection: binding) {
                 ForEach(enabled) { p in
@@ -244,6 +244,8 @@ struct SettingsTasksSection: View {
         case .final: "Finished images"
         case .edit: "Change an image"
         case .transparent: "Clear background"
+        case .svg: "Vector with editable text"
+        case .layered: "Separate transparent layers"
         }
     }
 }

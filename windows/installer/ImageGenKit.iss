@@ -1,5 +1,5 @@
 ; ImageGenKit for Windows installer (Inno Setup 6). Per user, no admin rights needed.
-;   iscc /DAppVersion=1.2.0 windows\installer\ImageGenKit.iss   (after building and bundling into out\ImageGenKit)
+;   iscc /DAppVersion=1.3.0 windows\installer\ImageGenKit.iss   (after building and bundling into out\ImageGenKit)
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif

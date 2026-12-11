@@ -156,7 +156,7 @@ Saved paths go to stdout. Every run is logged to `~/.config/imagegenkit/log.json
 |---|---|---|
 | OpenAI (GPT Image) | API key | Tested |
 | Grok subscription | grok.com login via [Grok Build](https://x.ai/cli) | Tested |
-| Codex subscription | ChatGPT plan login via the Codex CLI | Untested |
+| Codex subscription | ChatGPT plan login via the Codex CLI | Tested |
 | xAI API | API key | Untested |
 | Google Gemini (Nano Banana) | API key | Untested |
 | OpenRouter | API key | Untested |

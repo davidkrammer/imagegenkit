@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-08T12:00",
+  "updated": "2026-12-11T23:58",
   "providers": [
     {
       "id": "openai",
@@ -87,8 +87,8 @@
       ],
       "prices": {},
       "models": [],
-      "transparent": false,
-      "tested": false
+      "transparent": true,
+      "tested": true
     },
     {
       "id": "local",

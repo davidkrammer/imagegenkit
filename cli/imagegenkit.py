@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 GITHUB_REPO = "davidkrammer/imagegenkit"  # updates come from this repo (the env overrides below are for tests)
 HOMEPAGE = f"https://github.com/{GITHUB_REPO}"
 IS_WINDOWS = sys.platform == "win32"
@@ -119,7 +119,7 @@ BUILTIN_PROVIDERS = {
                "env": "GEMINI_API_KEY", "key_url": "https://aistudio.google.com/apikey"},
     "local": {"type": "local", "label": f"On {DEVICE}"},
 }
-CAN_TRANSPARENT = {"openai", "gemini"}  # provider types that return real alpha (Gemini: Nano Banana 3)
+CAN_TRANSPARENT = {"openai", "codex-cli", "gemini"}  # provider types that return real alpha (Gemini: Nano Banana 3)
 CAN_SVG = {"gemini"}  # layered SVG (Nano Banana 3)
 CAN_LAYERS = {"gemini"}  # an image split into transparent layers (Nano Banana 3)
 GEMINI_LAYER_MODELS = ("gemini-nano-banana-3",)  # models that can make SVG and layers; others are switched to the first
@@ -1507,7 +1507,8 @@ def run_codex(a, cfg, spec, task):
     """Images through the logged-in Codex CLI (ChatGPT plan, no API key): its built-in image tool."""
     prompt = read_prompt(a)
     refs = check_refs(a.image)
-    note_unsupported(a, spec["label"], ["size", "mask", "compression", "moderation", "format", "extra", "model"])
+    note_unsupported(a, spec["label"], ["size", "mask", "compression", "moderation", "extra", "model"] +
+                     ([] if a.format == "png" else ["format"]))
     c = codex_bin()
     if not c:
         raise Unavailable("Codex CLI not installed (npm install -g @openai/codex)")
@@ -1522,7 +1523,10 @@ def run_codex(a, cfg, spec, task):
     quality = a.quality or pref(cfg, spec, "quality")
     if quality and quality != "auto":
         hints.append(f"{quality} quality")
-    if (a.background or pref(cfg, spec, "background")) == "transparent":
+    background = a.background or pref(cfg, spec, "background")
+    if background == "transparent":
+        if a.out and Path(a.out).suffix.lower() in (".jpg", ".jpeg"):
+            die("JPEG cannot preserve transparency. Use a .png output path.")
         hints.append("transparent background")
     if hints:
         call += " with " + ", ".join(hints)
@@ -1532,7 +1536,8 @@ def run_codex(a, cfg, spec, task):
            "-c", "model_reasoning_effort=low"]
     for r in refs:
         cmd += ["-i", str(r.resolve())]
-    cmd.append(instruction)
+    # Codex accepts multiple paths after -i. End option parsing before the prompt.
+    cmd += ["--", instruction]
     log(f"Codex image_gen | {len(refs)} ref(s) | {', '.join(hints) or 'auto'} | n={a.n}")
     if a.dry_run:
         return log(show_cmd(cmd))
@@ -1570,7 +1575,8 @@ def run_codex(a, cfg, spec, task):
             raise Unavailable(f"not logged in (run: codex login). Codex said: {said}")
         die(f"Codex returned no image (exit {r.returncode}). Codex said: {said}")
     images = [(f.read_bytes(), MIME_BY_EXT.get(f.suffix.lower(), "image/png")) for f in files]
-    finish(a, cfg, spec, task, "gpt-image (Codex)", prompt, {"tool": "image_gen", "aspect": a.aspect, "n": a.n},
+    params = {"tool": "image_gen", "aspect": a.aspect, "background": background, "n": a.n}
+    finish(a, cfg, spec, task, "gpt-image (Codex)", prompt, params,
            refs, images, None, t0, {"codex_thread": thread})
 
 
@@ -3189,7 +3195,7 @@ def add_gen_args(p, task=False):
     p.add_argument("--resolution", help="1K | 2K | 4K")
     p.add_argument("--size", help="exact WIDTHxHEIGHT or auto (OpenAI-style providers)")
     p.add_argument("--quality", help="low | medium | high | auto (OpenAI)")
-    p.add_argument("--background", help="transparent | opaque | auto (OpenAI)")
+    p.add_argument("--background", help="transparent (OpenAI, Codex, Gemini) | opaque (OpenAI) | auto")
     p.add_argument("--format", help="png | jpeg | webp")
     p.add_argument("--compression", type=int, help="0-100 for jpeg/webp (OpenAI)")
     p.add_argument("--moderation", help="auto | low (OpenAI)")

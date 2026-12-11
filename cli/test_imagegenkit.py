@@ -14,6 +14,7 @@ import tempfile
 import threading
 import types
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -98,6 +99,23 @@ class CLITests(unittest.TestCase):
             igk.check_limits({"limits": "bad"}, {"type": "openai"})  # odd config never crashes
         finally:
             igk.LOG_FILE.unlink()
+
+    def test_codex_transparent_task_with_references(self):
+        ref = Path(HOME) / "orange star.png"
+        ref.write_bytes(PNG)
+        cfg = igk.load_config()
+        cfg["tasks"]["transparent"] = {"provider": "codex"}
+        a = args(cmd="transparent", image=[str(ref)], dry_run=True)
+        with patch.object(igk, "readiness", return_value=(True, "")), \
+                patch.object(igk, "codex_bin", return_value="codex"), patch.object(igk, "show_cmd") as show:
+            igk.run_task(a, cfg)
+            cmd = show.call_args.args[0]
+            self.assertEqual(cmd[-4:-1], ["-i", str(ref.resolve()), "--"])
+            self.assertIn("transparent background", cmd[-1])
+            self.assertIn(a.prompt, cmd[-1])
+            a.out = "star.jpg"
+            with self.assertRaises(SystemExit):
+                igk.run_task(a, cfg)
 
     def test_catalog_providers_without_the_app(self):
         igk.CONFIG_DIR.mkdir(parents=True, exist_ok=True)

@@ -38,7 +38,7 @@ enum ImageTask: String, CaseIterable, Identifiable {
     /// Shown when no ready provider can do the task.
     var needs: String {
         switch self {
-        case .transparent: "Needs OpenAI or Gemini"
+        case .transparent: "Needs OpenAI, Codex or Gemini"
         case .svg, .layered: "Needs Google Gemini"
         default: "No provider"
         }
@@ -69,7 +69,7 @@ struct ProviderInfo: Identifiable, Hashable {
 
     var needsKey: Bool { !kind.isKeyless }
     var keychainService: String { "imagegenkit-\(id)" }
-    var canTransparent: Bool { kind == .openai || kind == .gemini }
+    var canTransparent: Bool { kind == .openai || kind == .codex || kind == .gemini }
     /// Layered SVG with editable text (Gemini Nano Banana 3).
     var canSVG: Bool { kind == .gemini }
     /// An image split into transparent PNG layers (Gemini Nano Banana 3).

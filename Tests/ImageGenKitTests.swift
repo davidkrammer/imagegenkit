@@ -327,6 +327,18 @@ struct LayeredOutputTests {
         #expect(abs((config.cost(e) ?? 0) - 3 * 0.0336) < 1e-9)
     }
 
+    @Test func codexSupportsTransparentImages() throws {
+        let codex = try #require(ProviderInfo.builtins.first { $0.id == "codex" })
+        #expect(ImageTask.transparent.allows(codex))
+        #expect(!ImageTask.svg.allows(codex) && !ImageTask.layered.allows(codex))
+        let args = GenerateOptions(background: "transparent").arguments(for: codex, references: [], mask: nil)
+        #expect(args.suffix(2) == ["--background", "transparent"])
+        let url = try #require(Bundle.main.url(forResource: "providers", withExtension: "json"))
+        let catalog = try #require(Catalog.parse(Data(contentsOf: url)))
+        let entry = try #require(catalog.providers.first { $0.id == "codex" })
+        #expect(entry.transparent && entry.tested)
+    }
+
     @Test func onlyGeminiDoesSVGAndLayers() {
         let gemini = ProviderInfo.builtins.first { $0.id == "gemini" }!
         let openai = ProviderInfo.builtins.first { $0.id == "openai" }!

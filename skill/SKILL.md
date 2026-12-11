@@ -3,7 +3,7 @@ name: imagegenkit
 description: Generate or edit images with the local `imagegenkit` command (ImageGenKit). Use it whenever the user asks to create, generate, render, mock up or edit an image, or a task needs a raster image asset (photos, product shots, thumbnails, mockups, icons, illustrations, backgrounds, app/store assets, transparent PNGs, restyles, combining reference images), a layered SVG with editable text, or an image split into layers.
 metadata:
   managed-by: ImageGenKit
-  version: 1.3.0
+  version: 1.3.1
 ---
 
 # Images with `imagegenkit`

@@ -137,16 +137,19 @@ def is_allowed(path):
 
 def provider_rows(cfg):
     rows = []
-    cat = {e["id"]: e for e in igk.catalog_providers()}
-    try:
-        repo_cat = json.loads((HERE.parent / "catalog" / "providers.json").read_text(encoding="utf-8"))["providers"]
-    except (OSError, ValueError, KeyError):
+    # Match the Mac app: an older cached catalog must not hide a bundled provider update.
+    catalogs = []
+    for path in (igk.CONFIG_DIR / "catalog.json", HERE.parent / "catalog" / "providers.json", HERE / "providers.json"):
         try:
-            repo_cat = json.loads((HERE / "providers.json").read_text(encoding="utf-8"))["providers"]
-        except (OSError, ValueError, KeyError):
-            repo_cat = []
-    for e in repo_cat:
-        cat.setdefault(e["id"], e)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            updated = str(data.get("updated", ""))
+            entries = {e["id"]: e for e in data["providers"] if isinstance(e, dict) and e.get("id")}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        catalogs.append((updated, entries))
+    cat = {}
+    for _, entries in sorted(catalogs, key=lambda item: item[0]):
+        cat.update(entries)
     for name, spec in igk.all_providers(cfg).items():
         ready, why = igk.readiness(spec)
         c = dict(cat.get(spec.get("catalog") or name) or {})

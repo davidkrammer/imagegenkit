@@ -330,7 +330,6 @@ struct LayeredOutputTests {
     @Test func codexSupportsTransparentImages() throws {
         let codex = try #require(ProviderInfo.builtins.first { $0.id == "codex" })
         #expect(ImageTask.transparent.allows(codex))
-        #expect(!ImageTask.svg.allows(codex) && !ImageTask.layered.allows(codex))
         let args = GenerateOptions(background: "transparent").arguments(for: codex, references: [], mask: nil)
         #expect(args.suffix(2) == ["--background", "transparent"])
         let url = try #require(Bundle.main.url(forResource: "providers", withExtension: "json"))
@@ -339,7 +338,19 @@ struct LayeredOutputTests {
         #expect(entry.transparent && entry.tested)
     }
 
-    @Test func onlyGeminiDoesSVGAndLayers() {
+    @Test func codexStructuredOutput() throws {
+        let codex = try #require(ProviderInfo.builtins.first { $0.id == "codex" })
+        #expect(ImageTask.svg.allows(codex) && ImageTask.layered.allows(codex))
+        #expect(GenerateSpec.outputs(.codex) == ["image", "svg", "layers"])
+        let ref = URL(fileURLWithPath: "/tmp/example.png")
+        let svg = GenerateOptions(output: "svg").arguments(for: codex, references: [], mask: nil)
+        #expect(svg.contains("--svg") && !svg.contains("--layers"))
+        let layers = GenerateOptions(output: "layers").arguments(for: codex, references: [ref], mask: nil)
+        #expect(layers.contains("--layers") && layers.contains(ref.path) && !layers.contains("--svg"))
+        #expect(!GenerateOptions().arguments(for: codex, references: [], mask: nil).contains("--svg"))
+    }
+
+    @Test func geminiSupportsSVGAndLayersByDefault() {
         let gemini = ProviderInfo.builtins.first { $0.id == "gemini" }!
         let openai = ProviderInfo.builtins.first { $0.id == "openai" }!
         #expect(ImageTask.svg.allows(gemini) && !ImageTask.svg.allows(openai))

@@ -137,6 +137,80 @@ class CLITests(unittest.TestCase):
         self.assertLess(igk.version_tuple("1.1.0-win.1"), igk.version_tuple("1.1.0-win.2"))
 
 
+class CodexVectorTests(unittest.TestCase):
+    art = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+           '<g id="sky"><rect width="64" height="64" fill="#204060"/></g>'
+           '<g id="sun"><circle cx="32" cy="24" r="10" fill="orange"/></g>'
+           '<g id="caption"><text x="12" y="52" font-size="12">BAY</text></g></svg>')
+
+    def test_static_svg_preserves_groups_and_editable_text(self):
+        root, groups = igk.parse_codex_svg("```svg\n" + self.art + "\n```", (64, 64))
+        self.assertEqual(root.find(".//text").text, "BAY")
+        self.assertEqual([g.get("id") for g in groups], ["sky", "sun", "caption"])
+        docs = list(igk.codex_layer_docs(root, groups))
+        self.assertEqual([d[0].get("id") for d in docs], ["sky", "sun", "caption"])
+        self.assertTrue(all(d.get("viewBox") == "0 0 64 64" and len(d) == 1 for d in docs))
+
+    def test_rejects_nonstatic_or_invalid_artwork(self):
+        for bad in ['<script/>', '<image href="https://example.com"/>', '<rect onclick="x"/>',
+                    '<path fill="url(#external)"/>', '<g id="sky"/>']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                igk.parse_codex_svg(self.art.replace("</g>", bad + "</g>", 1), (64, 64))
+        with self.assertRaises(ValueError):
+            igk.parse_codex_svg(self.art, (64, 48))
+        with self.assertRaises(ValueError):
+            igk.parse_codex_svg(self.art, (64, 64), layers=True, split=True)
+
+    def test_routes_both_tasks_and_logs_the_output(self):
+        for task in ("svg", "layered"):
+            cfg = igk.load_config()
+            cfg["tasks"][task] = {"provider": "codex"}
+            folder = Path(tempfile.mkdtemp(dir=HOME))
+            a = args(cmd=task, out=str(folder / "badge.png"))
+            event = {"type": "item.completed", "item": {"type": "agent_message",
+                                                       "text": self.art.replace("0 0 64 64", "0 0 1024 1024")}}
+            reply = types.SimpleNamespace(stdout=json.dumps(event), stderr="", returncode=0)
+            with patch.object(igk, "readiness", return_value=(True, "")), patch.object(igk, "codex_bin", return_value="codex"), \
+                    patch.object(igk.shutil, "which", return_value="renderer"), patch.object(igk, "codex_exec", return_value=reply), \
+                    patch.object(igk, "render_codex_svg", return_value=PNG), patch.object(igk, "archive_thumbs", return_value=[]), \
+                    patch.object(igk, "append_log") as record:
+                stderr_capture(lambda: igk.run_task(a, cfg))
+            entry = record.call_args.args[0]
+            self.assertEqual(entry["output"], "svg" if task == "svg" else "layers")
+            self.assertEqual(entry["provider"], "codex")
+            self.assertEqual(entry["task"], task)
+            expected = ["badge.svg", "badge-preview.png"] if task == "svg" else [
+                "badge-layer-1.png", "badge-layer-2.png", "badge-layer-3.png"]
+            self.assertEqual([Path(p).name for p in entry["outputs"]], expected)
+            self.assertTrue(all((folder / f).exists() for f in expected))
+
+    def test_promptless_split_uses_source_dimensions(self):
+        path = Path(HOME) / "reference.png"
+        path.write_bytes(PNG)
+        a = args(layers=True, image=[str(path)], prompt=None, dry_run=True)
+        with patch.object(igk, "codex_bin", return_value="codex"):
+            log = stderr_capture(lambda: igk.run_codex(a, igk.load_config(), dict(igk.BUILTIN_PROVIDERS["codex"],
+                                                                                name="codex"), None))
+        self.assertIn("1x1", log)
+        self.assertIn("silhouette", log)
+        self.assertIn("reference.png", log)
+
+    @unittest.skipUnless(igk.IS_MAC or shutil.which("rsvg-convert"), "needs SVG renderer")
+    def test_renders_real_layers_and_rejects_an_opaque_foreground(self):
+        root, groups = igk.parse_codex_svg(self.art, (64, 64))
+        bg, sun, caption = igk.codex_layer_docs(root, groups)
+        renderer = shutil.which("sips" if igk.IS_MAC else "rsvg-convert")
+        work = Path(tempfile.mkdtemp(dir=HOME))
+        with self.assertRaises(ValueError):
+            igk.render_codex_svg(bg, work, renderer, foreground=True)
+        igk.render_codex_svg(sun, work, renderer, foreground=True)
+        self.assertEqual(igk.image_info(work / "art.png"), (64, 64, True))
+        source = igk.data_uri(work / "art.png")
+        background, cut = igk.codex_layer_docs(root, groups[:2], source)
+        igk.render_codex_svg(cut, work, renderer, foreground=True)
+        self.assertEqual(igk.image_info(work / "art.png"), (64, 64, True))
+
+
 class PortableTests(unittest.TestCase):
     """Pieces that replace macOS tools: image headers, conversion, launching npm shims, Codex paths."""
 
@@ -659,7 +733,7 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(body["model"], "gemini-nano-banana-3")
         self.assertEqual(body["response_format"]["background"], "transparent")
 
-    def test_only_gemini_makes_svg_and_layers(self):
+    def test_gemini_is_default_for_svg_and_layers(self):
         openai = dict(igk.BUILTIN_PROVIDERS["openai"], name="openai")
         with self.assertRaises(SystemExit):
             stderr_capture(lambda: igk.check_output_kind(args(svg=True, layers=False), openai))

@@ -29,7 +29,7 @@
 - **Gallery and history.** Everything you or your agents made, with prompts, sizes, costs and files. Use any image as a reference for the next one.
 - **Usage and costs** per day, month, provider and project, plus a **menu bar** item with this month's spend, per-provider bars and recent images.
 - **Monthly limits.** Set a spend or image limit. You get a notice at 80 % and 100 %, and if you choose "Stop paid images", paid providers pause until next month while your subscriptions keep working, for you and for your agents.
-- **SVG and layers.** With a Google Gemini key, Nano Banana 3 makes layered SVG files with editable text (plus a PNG preview), and splits a picture into transparent PNG layers: the background with the hidden parts filled in, then each object and text block on its own layer. Pick **Output › SVG** or **Layers** in Generate, or run `imagegenkit svg` / `imagegenkit layered`.
+- **SVG and layers.** Choose Codex with a ChatGPT subscription or Google Gemini with a Nano Banana 3 API key. On Mac, pick **Output › SVG** or **Layers** in Generate. SVG saves a grouped vector file with editable text and a PNG preview. Layers saves full-canvas PNGs in stacking order.
 - **Settings per provider.** Model, quality, size, background and format for each provider, plus "Use for": which provider makes drafts, finals, edits, transparent PNGs, SVG and layers. If one isn't set up, the next one in your list is used.
 - **For AI agents.** Installs the `imagegenkit` command and a skill for Claude Code and Codex, so your agent makes images that follow your settings.
 - **Stays up to date.** The app updates itself from GitHub and keeps the `imagegenkit` command and agent skills current. Without the app, the command checks for a new release once a day and updates itself (`imagegenkit update` does it now; set `"auto_update": false` in the config to turn it off). The provider list updates without a new version.
@@ -149,6 +149,20 @@ imagegenkit config set provider_defaults.openai.quality high
 ```
 
 Saved paths go to stdout. Every run is logged to `~/.config/imagegenkit/log.jsonl`, which the app reads.
+
+### SVG and layers with Codex
+
+Choose **Codex subscription** for SVG and Layers in **Settings › Use for**, or specify it for a single request.
+
+```bash
+imagegenkit svg -p codex 'Sunset badge with editable text "NORTH BAY"' -o badge.svg
+imagegenkit layered -p codex "Sailboat at sunset. Separate the sky, sun, sea and boat." -o boat.png
+imagegenkit layered -p codex -i poster.png -o parts.png
+```
+
+Codex writes grouped SVG markup. ImageGenKit renders it locally as a preview or as separate PNG layers. New artwork works best for logos, type and illustrations. To split one existing raster image, Codex outlines the subjects and estimates the background behind them. ImageGenKit uses the original pixels inside those outlines. Check fine edges and hidden areas before printing, especially for photographs. Stack the numbered PNGs from layer 1 at the back.
+
+macOS includes the renderer. On other platforms, Codex SVG and Layers need `rsvg-convert` from librsvg on PATH. The Gemini workflow is unchanged.
 
 ## Providers
 

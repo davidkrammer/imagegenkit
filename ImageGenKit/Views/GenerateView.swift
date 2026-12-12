@@ -76,8 +76,12 @@ struct GenerateView: View {
         config.providers.isEmpty || config.providers.contains { status.state($0.id) != .unknown }
     }
     private var running: Bool { if case .running = phase { true } else { false } }
+    private var splittingImage: Bool {
+        output == "layers" && !refs.isEmpty && provider?.canLayers == true
+    }
+
     private var canGenerate: Bool {
-        provider != nil && !running && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        provider != nil && !running && (splittingImage || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var options: GenerateOptions {
@@ -212,7 +216,7 @@ struct GenerateView: View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 if prompt.isEmpty {
-                    Text("Describe an image…")
+                    Text(splittingImage ? "What should be separated? (optional)" : "Describe an image…")
                         .font(.system(size: 15))
                         .foregroundStyle(.tertiary)
                         .padding(.leading, 5)
@@ -668,7 +672,8 @@ struct GenerateView: View {
     private func generate() {
         guard canGenerate, let provider else { return }
         let args = options.arguments(for: provider, references: refs, mask: mask)
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brief = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = brief.isEmpty && splittingImage ? "Separate the background and each main subject or text block." : brief
         let start = Date()
         error = nil
         showDetails = false

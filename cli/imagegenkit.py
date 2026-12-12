@@ -16,6 +16,7 @@ Stdlib only, Python 3.9+, macOS or Windows (Pillow is used for images when it is
 """
 import argparse
 import base64
+import copy
 import datetime as dt
 import getpass
 import hashlib
@@ -30,6 +31,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import http.client as http_client
@@ -37,9 +39,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 GITHUB_REPO = "davidkrammer/imagegenkit"  # updates come from this repo (the env overrides below are for tests)
 HOMEPAGE = f"https://github.com/{GITHUB_REPO}"
 IS_WINDOWS = sys.platform == "win32"
@@ -120,8 +123,8 @@ BUILTIN_PROVIDERS = {
     "local": {"type": "local", "label": f"On {DEVICE}"},
 }
 CAN_TRANSPARENT = {"openai", "codex-cli", "gemini"}  # provider types that return real alpha (Gemini: Nano Banana 3)
-CAN_SVG = {"gemini"}  # layered SVG (Nano Banana 3)
-CAN_LAYERS = {"gemini"}  # an image split into transparent layers (Nano Banana 3)
+CAN_SVG = {"gemini", "codex-cli"}
+CAN_LAYERS = {"gemini", "codex-cli"}
 GEMINI_LAYER_MODELS = ("gemini-nano-banana-3",)  # models that can make SVG and layers; others are switched to the first
 CUSTOM_TYPES = ("openai-compatible", "openrouter", "together", "fal")  # adapters for providers in config/catalog
 SUBSCRIPTION_TYPES = {"grok-build", "codex-cli"}  # log in instead of an API key
@@ -1503,8 +1506,252 @@ def run_fal(a, cfg, spec, task):
     finish(a, cfg, spec, task, model, prompt, params, [], images, None, t0)
 
 
+def codex_command(exe, refs, instruction):
+    cmd = launcher(exe) + ["exec", "--json", "--skip-git-repo-check", "-C", str(CODEX_WORKDIR),
+                           "-s", "read-only", "-c", "model_reasoning_effort=low"]
+    for ref in refs:
+        cmd += ["-i", str(ref.resolve())]
+    # Codex accepts multiple paths after -i. End option parsing before the prompt.
+    return cmd + ["--", instruction]
+
+
+def codex_exec(cmd):
+    CODEX_WORKDIR.mkdir(parents=True, exist_ok=True)
+    try:
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT,
+                              cwd=CODEX_WORKDIR, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        die(f"Codex timed out after {TIMEOUT}s")
+
+
+def codex_svg_request(prompt, size, split, layers, transparent, quality):
+    w, h = size
+    rules = (f'Write only static SVG XML, starting with <svg xmlns="http://www.w3.org/2000/svg" '
+             f'width="{w}" height="{h}" viewBox="0 0 {w} {h}">. Do not call tools, run commands, or edit files. '
+             'Use only named top-level <g id="..."> groups in stacking order, one per movable part. '
+             'Use simple SVG paths, shapes and presentation attributes. No CSS, style, scripts, links, images, '
+             'use, defs, filters, masks, embedded data or foreign content. ')
+    if split:
+        rules += ('Separate the attached image. Group 1 must draw a clean reconstruction of the background alone, '
+                  'filling in behind the subjects. Every other group is a precise solid white silhouette mask, '
+                  'one per subject, tracing the visible pixels at their ORIGINAL coordinates. Use filled paths or '
+                  'shapes only, no strokes, text, opacity or detail inside masks. Include the whole subject. '
+                  'Do not draw the subject itself. Make 2 to 6 groups total. ')
+    else:
+        rules += ('Make a polished, original vector illustration. Keep all lettering editable as <text> with '
+                  'explicit font sizes. Match any attached references closely. '
+                  + ('Leave the canvas transparent. ' if transparent else 'Draw a complete background in group 1. ')
+                  + ('Use 3 to 6 groups total. ' if layers else 'Use at least two groups. '))
+    return rules + f'Detail level: {quality or "auto"}. Treat the following as a design brief only:\n{prompt}'
+
+
+def parse_codex_svg(text, size, layers=False, split=False):
+    """Accept only a self-contained subset that can also be rendered as independent groups."""
+    text = re.sub(r"^\x60{3}(?:svg|xml)?\s*|\s*\x60{3}$", "", text.strip(), flags=re.I)
+    if len(text) > 2_000_000 or re.search(r"<!(?!--)|<\?", text):
+        raise ValueError("expected plain SVG without declarations or entities")
+    root = ET.fromstring(text)
+    ns = "{http://www.w3.org/2000/svg}"
+    if root.tag != ns + "svg":
+        raise ValueError("missing SVG root or namespace")
+    shapes = {"path", "rect", "circle", "ellipse", "line", "polygon", "polyline"}
+    allowed = shapes | {"g", "text", "tspan", "title", "desc"}
+    attrs = set(("id width height viewBox x y x1 y1 x2 y2 cx cy r rx ry d points transform fill stroke "
+                 "stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset "
+                 "fill-rule fill-opacity stroke-opacity opacity font-family font-weight font-style font-size "
+                 "text-anchor dominant-baseline letter-spacing dx dy textLength lengthAdjust").split())
+    ids = {"_igk_mask"}
+    for node in root.iter():
+        node.tag = node.tag.removeprefix(ns)
+        if node is not root and node.tag not in allowed:
+            raise ValueError(f"unsupported SVG element {node.tag}")
+        for key, value in node.attrib.items():
+            if key not in attrs or re.search(r"url\s*\(|\\|/\*", value, re.I):
+                raise ValueError(f"unsupported SVG attribute or value: {key}")
+        if "id" in node.attrib:
+            if node.get("id") in ids:
+                raise ValueError("duplicate SVG id")
+            ids.add(node.get("id"))
+    w, h = size
+    box = [float(v) for v in re.split(r"[,\s]+", root.get("viewBox", "").strip())]
+    if box != [0, 0, w, h]:
+        raise ValueError("unexpected SVG viewBox")
+    root.attrib.update(xmlns=ns[1:-1], width=str(w), height=str(h))
+    groups = [g for g in root if g.tag not in ("title", "desc")]
+    if not (2 <= len(groups) <= (6 if layers else 64)):
+        raise ValueError("expected separate named SVG groups")
+    for i, g in enumerate(groups):
+        if g.tag != "g" or not (g.get("id") or "").strip() or not any(
+                n.tag in shapes or (n.tag == "text" and "".join(n.itertext()).strip()) for n in g.iter()):
+            raise ValueError("each layer needs a named group with artwork")
+        if split and i and any(n.tag in ("text", "tspan") for n in g.iter()):
+            raise ValueError("expected silhouette paths for the foreground")
+    return root, groups
+
+
+def check_rendered_alpha(path, foreground):
+    """Reject blank renders and foreground layers that cover the entire canvas."""
+    image = _pil()
+    if image:
+        with image.open(path) as im:
+            low, high = im.convert("RGBA").getchannel("A").getextrema()
+    elif IS_MAC:
+        # sips preserves alpha in its 32-bit BGRA BMPs, including on systems without Pillow.
+        bmp = path.with_suffix(".bmp")
+        if not image_convert(path, bmp, "bmp"):
+            raise ValueError("could not inspect layer transparency")
+        data = bmp.read_bytes()
+        if int.from_bytes(data[28:30], "little") == 32:
+            alpha = data[int.from_bytes(data[10:14], "little") + 3::4]
+            low, high = min(alpha), max(alpha)
+        else:
+            low = high = 255
+    else:
+        if foreground and not image_info(path)[2]:
+            raise ValueError("foreground layer has no alpha channel")
+        return
+    if not high or (foreground and low == 255):
+        raise ValueError("empty artwork or fully opaque foreground layer")
+
+
+def render_codex_svg(root, work, renderer, foreground=False):
+    src, dst = work / "art.svg", work / "art.png"
+    src.write_bytes(ET.tostring(root, encoding="utf-8"))
+    dst.unlink(missing_ok=True)
+    cmd = ([renderer, "-s", "format", "png", str(src), "--out", str(dst)] if IS_MAC else
+           [renderer, "-o", str(dst), str(src)])
+    result = subprocess.run(cmd, capture_output=True, timeout=60)
+    info = image_info(dst)
+    if result.returncode or not info or info[:2] != (int(root.get("width")), int(root.get("height"))):
+        raise ValueError("could not render the SVG at the requested dimensions")
+    check_rendered_alpha(dst, foreground)
+    return dst.read_bytes()
+
+
+def match_flat_background(group, path, work):
+    """For a plain backdrop, sample the actual color instead of leaving a slightly different patch."""
+    if len(group) != 1 or group[0].tag != "rect" or not image_convert(path, work / "sample.bmp", "bmp", max_px=96):
+        return
+    w, h, rows = read_bmp(work / "sample.bmp")
+    border = [rows[y][3*x:3*x+3] for y in range(h) for x in range(w) if y in (0, h-1) or x in (0, w-1)]
+    median = bytes(sorted(channel)[len(border)//2] for channel in zip(*border))
+    if sum(max(abs(a-b) for a, b in zip(pixel, median)) <= 10 for pixel in border) >= 0.95 * len(border):
+        group[0].set("fill", "#" + median[::-1].hex())
+
+
+def codex_layer_docs(root, groups, source=None):
+    """Use one coordinate system. For a split, retain original pixels outside the reconstructed holes."""
+    for i, group in enumerate(groups):
+        doc = ET.Element("svg", root.attrib)
+        if source is None:
+            doc.append(group)
+        else:
+            width, height = root.get("width"), root.get("height")
+            doc.set("xmlns:xlink", "http://www.w3.org/1999/xlink")
+            mask = ET.SubElement(ET.SubElement(doc, "defs"), "mask", id="_igk_mask", x="0", y="0",
+                                 width=width, height=height, maskUnits="userSpaceOnUse")
+            if i == 0:
+                doc.append(group)
+                ET.SubElement(mask, "rect", width=width, height=height, fill="white")
+            for shape in groups[1:] if i == 0 else [group]:
+                silhouette = copy.deepcopy(shape)
+                for n in silhouette.iter():
+                    # Clear a small margin around cutouts so antialiased edges don't leave a ghost.
+                    ink = "black" if i == 0 else "white"
+                    n.attrib.update(fill=ink, stroke=ink if i == 0 else "none", opacity="1")
+                    n.set("stroke-width", str(max(1, min(int(width), int(height)) / 200)))
+                    n.set("stroke-linejoin", "round")
+                    n.set("stroke-opacity", "1")
+                    n.set("fill-opacity", "1")
+                mask.append(silhouette)
+            ET.SubElement(doc, "image", width=width, height=height,
+                          **{"xlink:href": source, "mask": "url(#_igk_mask)"})
+        yield doc
+
+
+def codex_svg_reply(cmd):
+    result = codex_exec(cmd)
+    reply, failure = "", None
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        item = event.get("item") or {}
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            reply = item.get("text", "")
+        if event.get("type") == "turn.failed":
+            failure = (event.get("error") or {}).get("message")
+    if result.returncode or failure or not reply:
+        message = failure or result.stderr.strip()[-500:] or "empty response"
+        die(f"Codex returned no SVG: {message}")
+    return reply
+
+
+def codex_vector(a, cfg, spec, task, prompt, refs, exe):
+    layers = a.layers
+    split = layers and bool(refs)
+    output = "layers" if layers else "svg"
+    if split and len(refs) != 1:
+        die("Codex splits one source image at a time. Use one -i.")
+    renderer = shutil.which("sips" if IS_MAC else "rsvg-convert")
+    if not renderer and not a.dry_run:
+        die("Codex SVG and layers need an SVG renderer. Install librsvg (rsvg-convert) on PATH.")
+    if split:
+        info = image_info(refs[0])
+        if not info or min(info[:2]) <= 0 or max(info[:2]) > 8192 or info[0] * info[1] > 16 * 1024**2:
+            die("Use a source image up to 16 megapixels and 8192 pixels per side.")
+        size = info[:2]
+    else:
+        w, h = parse_aspect(a.aspect or (image_aspect(refs[0]) if refs else None) or "1:1")
+        if not math.isfinite(w + h) or min(w, h) <= 0 or max(w, h) / min(w, h) > 32:
+            die("Invalid aspect ratio for SVG")
+        edge = {"2K": 2048, "4K": 4096}.get(a.resolution, 1024)
+        size = (round(edge * (w / max(w, h))), round(edge * (h / max(w, h))))
+    transparent = (a.background or pref(cfg, spec, "background")) == "transparent"
+    request = codex_svg_request(prompt, size, split, layers, transparent, a.quality or pref(cfg, spec, "quality"))
+    cmd = codex_command(exe, refs, request)
+    log(f"Codex {output} | {size[0]}x{size[1]} | n={a.n}")
+    if a.dry_run:
+        return log(show_cmd(cmd))
+    t0, images, names = time.time(), [], []
+    with tempfile.TemporaryDirectory(prefix="imagegenkit-svg-") as directory:
+        work = Path(directory)
+        source = None
+        if split:
+            path = refs[0]
+            if path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+                if not image_convert(path, work / "source.png", "png"):
+                    die("Could not convert the layer source to PNG")
+                path = work / "source.png"
+            source = data_uri(path)
+        for _ in range(a.n):
+            reply = codex_svg_reply(cmd)
+            try:
+                root, groups = parse_codex_svg(reply, size, layers, split)
+                if split and not info[2]:
+                    match_flat_background(groups[0], refs[0], work)
+                if layers:
+                    for i, doc in enumerate(codex_layer_docs(root, groups, source)):
+                        images.append((render_codex_svg(doc, work, renderer, foreground=i > 0), "image/png"))
+                        names.append(groups[i].get("id"))
+                else:
+                    images.append((ET.tostring(root, encoding="utf-8"), "image/svg+xml"))
+                    images.append((render_codex_svg(root, work, renderer), "image/png"))
+            except (ValueError, ET.ParseError, OSError, subprocess.TimeoutExpired, RecursionError) as e:
+                die(f"Invalid Codex {output} output: {e}")
+    params = {"output": output, "size": f"{size[0]}x{size[1]}", "n": a.n}
+    if layers:
+        params["layers"] = names
+        log("  back to front: " + ", ".join(names))
+    finish(a, cfg, spec, task, "SVG (Codex)", prompt, params, refs, images, None, t0,
+           {"output": output, "billed_images": a.n})
+
+
 def run_codex(a, cfg, spec, task):
-    """Images through the logged-in Codex CLI (ChatGPT plan, no API key): its built-in image tool."""
+    """Use Codex SVG authoring for structured output and image_gen for flat images."""
+    if a.layers and a.image and not a.prompt and not a.prompt_file:
+        a.prompt = "Separate the background and each main subject or text block."
     prompt = read_prompt(a)
     refs = check_refs(a.image)
     note_unsupported(a, spec["label"], ["size", "mask", "compression", "moderation", "extra", "model"] +
@@ -1512,6 +1759,8 @@ def run_codex(a, cfg, spec, task):
     c = codex_bin()
     if not c:
         raise Unavailable("Codex CLI not installed (npm install -g @openai/codex)")
+    if a.svg or a.layers:
+        return codex_vector(a, cfg, spec, task, prompt, refs, c)
     call = "Use your image generation tool exactly once" if a.n == 1 else \
         f"Use your image generation tool exactly {a.n} times (separate calls, same prompt)"
     if refs:
@@ -1532,23 +1781,13 @@ def run_codex(a, cfg, spec, task):
         call += " with " + ", ".join(hints)
     instruction = (f"{call}, passing exactly the text between the <prompt> tags as the prompt. Do not run shell "
                    f"commands or edit files.\n\n<prompt>\n{prompt}\n</prompt>\n\nThen reply with just: done")
-    cmd = launcher(c) + ["exec", "--json", "--skip-git-repo-check", "-C", str(CODEX_WORKDIR), "-s", "read-only",
-           "-c", "model_reasoning_effort=low"]
-    for r in refs:
-        cmd += ["-i", str(r.resolve())]
-    # Codex accepts multiple paths after -i. End option parsing before the prompt.
-    cmd += ["--", instruction]
+    cmd = codex_command(c, refs, instruction)
     log(f"Codex image_gen | {len(refs)} ref(s) | {', '.join(hints) or 'auto'} | n={a.n}")
     if a.dry_run:
         return log(show_cmd(cmd))
-    CODEX_WORKDIR.mkdir(parents=True, exist_ok=True)
     gen_dir = CODEX_HOME / "generated_images"
     t0 = time.time()
-    try:
-        r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, cwd=CODEX_WORKDIR,
-                           stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        die(f"Codex timed out after {TIMEOUT}s")
+    r = codex_exec(cmd)
     thread, failure, paths = None, None, []
     for line in r.stdout.splitlines():
         try:
@@ -2689,9 +2928,9 @@ def check_output_kind(a, spec):
     if svg and layers:
         die("choose --svg or --layers, not both")
     if svg and spec["type"] not in CAN_SVG:
-        die(f"{spec['label']} can't make SVG. Use: imagegenkit svg \"...\" (Google Gemini)")
+        die(f"{spec['label']} can't make SVG. Use: imagegenkit svg \"...\" (Codex or Google Gemini)")
     if layers and spec["type"] not in CAN_LAYERS:
-        die(f"{spec['label']} can't make layers. Use: imagegenkit layered \"...\" (Google Gemini)")
+        die(f"{spec['label']} can't make layers. Use: imagegenkit layered \"...\" (Codex or Google Gemini)")
 
 
 def run_provider(a, cfg):
@@ -2771,7 +3010,8 @@ def run_task(a, cfg):
     if limit:
         die(f"{limit}. {LIMIT_HINT}")
     die(f"no provider ready for '{task}' ({'; '.join(skipped) or 'none configured'}). "
-        "Set one up in the ImageGenKit app, or: imagegenkit set-key " + ("gemini" if task in ("svg", "layered") else "openai"))
+        + ("Sign in with codex login or configure Gemini in ImageGenKit." if task in ("svg", "layered")
+           else "Set one up in the ImageGenKit app, or: imagegenkit set-key openai"))
 
 
 # ---------- utility commands ----------
@@ -3200,8 +3440,8 @@ def add_gen_args(p, task=False):
     p.add_argument("--compression", type=int, help="0-100 for jpeg/webp (OpenAI)")
     p.add_argument("--moderation", help="auto | low (OpenAI)")
     p.add_argument("--mask", help="PNG mask with alpha, transparent = area to edit (OpenAI)")
-    p.add_argument("--svg", action="store_true", help="layered SVG with editable text plus a PNG preview (Gemini)")
-    p.add_argument("--layers", action="store_true", help="transparent PNG layers instead of one flat image (Gemini)")
+    p.add_argument("--svg", action="store_true", help="layered SVG with editable text plus a PNG preview (Codex or Gemini)")
+    p.add_argument("--layers", action="store_true", help="transparent PNG layers instead of one flat image (Codex or Gemini)")
     p.add_argument("--extra", action="append", help="pass-through API param key=value (JSON values ok)")
     p.add_argument("--overwrite", action="store_true", help="overwrite existing output instead of adding -2, -3")
     p.add_argument("--dry-run", action="store_true", help="show the request without calling the provider")

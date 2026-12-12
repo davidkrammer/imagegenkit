@@ -45,9 +45,9 @@ enum GenerateSpec {
         }
     }
 
-    /// What comes back: one image, a layered SVG with a PNG preview, or transparent PNG layers (Gemini Nano Banana 3).
+    /// What comes back: one image, a layered SVG with a PNG preview, or transparent PNG layers.
     static func outputs(_ kind: ProviderKind) -> [String] {
-        kind == .gemini ? ["image", "svg", "layers"] : []
+        kind == .gemini || kind == .codex ? ["image", "svg", "layers"] : []
     }
 
     static func outputLabel(_ o: String) -> String {

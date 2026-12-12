@@ -3,7 +3,7 @@ name: imagegenkit
 description: Generate or edit images with the local `imagegenkit` command (ImageGenKit). Use it whenever the user asks to create, generate, render, mock up or edit an image, or a task needs a raster image asset (photos, product shots, thumbnails, mockups, icons, illustrations, backgrounds, app/store assets, transparent PNGs, restyles, combining reference images), a layered SVG with editable text, or an image split into layers.
 metadata:
   managed-by: ImageGenKit
-  version: 1.3.1
+  version: 1.4.0
 ---
 
 # Images with `imagegenkit`
@@ -22,7 +22,7 @@ imagegenkit layered -i in.png -o parts.png     # split an image into PNG layers:
 imagegenkit layered "PROMPT" -o parts.png      # or make a new picture as layers
 ```
 
-**SVG and layers** (Google Gemini, Nano Banana 3, about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K per image or layer): use `svg` when the result must be edited as vectors or text later (laser and UV-print designs, logos, icons, posters with text); it saves the `.svg` and a `-preview.png` (look at the preview). Use `layered` when parts of a picture must be moved, swapped or printed separately; layer 1 is the background with hidden areas filled in, the rest go on top in order. Say in the prompt which parts to separate. Both need a Gemini key; if `imagegenkit providers` shows gemini isn't ready, tell the user to add one in ImageGenKit › Settings › Providers. For an exact logo, the generated SVG is a starting point: check the paths and text before calling it final.
+**SVG and layers** work with a Codex subscription or Google Gemini (Nano Banana 3, about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K per image or layer). Follow the user's provider settings. Use `svg` for editable vectors and text. Inspect the `-preview.png` and check paths and lettering before printing or cutting. Use `layered` for separate PNGs, stacked from layer 1 at the back. Say which parts to separate. Codex creates vector illustrations or splits one raster reference using estimated outlines and reconstructed backgrounds. Inspect the edges and hidden areas. Codex uses the built-in Mac renderer and needs `rsvg-convert` on PATH elsewhere.
 
 Common options: `--aspect 16:9`, `-n 2`, `-i ref.png`, `-f prompt.txt`, `--dry-run`. Run `imagegenkit <task> -h` for more.
 Only if the user asks for a specific provider: `imagegenkit openai|grok|codex|xai|gemini|local|<other> "PROMPT"` or `imagegenkit draft -p openai ...`.
